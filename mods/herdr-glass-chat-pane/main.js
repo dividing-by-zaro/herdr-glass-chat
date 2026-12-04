@@ -59,7 +59,8 @@ export default class Pane extends View {
     // The agent's terminal, or its chat: either one closing ends the pair.
     // Plain shells split beside them close like any other pane.
     const isAgent = (x) => x.terminal && (x.program?.agent || x.status);
-    const chat = isAgent(p) ? inTab.find((x) => x.mod === "chat") : null;
+    // glass: the chat that shows this terminal, not just any chat in the tab.
+    const chat = isAgent(p) ? inTab.find((x) => x.mod === "chat" && (shared(`chat.head:${x.pane}`)?.term ?? p.terminal) === p.terminal) : null;
     const agent = p.mod === "chat" ? this.agentOf(p) : null;
     if (!chat && !agent) return run("pane.close", { pane: p.pane });
     const question = chat ? { ask: p.pane, chat: chat.pane } : { ask: agent.pane ?? null, term: agent.terminal, chat: p.pane, from: "chat" };
@@ -67,7 +68,13 @@ export default class Pane extends View {
   }
 
   // A chat pane's agent: its terminal's pane in the tab, or the terminal it hid away.
+  // glass: the chat's own terminal first (it says which in chat.head), so another agent
+  // split beside the chat is never taken for it.
   agentOf(chat) {
+    const own = shared(`chat.head:${chat.pane}`)?.term;
+    if (own && terminals().some((x) => x.address === own && x.state === "live")) {
+      return { terminal: own, pane: panes().find((x) => x.terminal === own)?.pane ?? null };
+    }
     const here = panes().find((x) => x.tab === chat.tab && x.terminal && (x.program?.agent || x.status));
     if (here) return here;
     const tab = chat.tab.split("/").pop();

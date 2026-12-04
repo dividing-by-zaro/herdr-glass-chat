@@ -21,11 +21,20 @@ Everything it needs is in this repo: the chat, the glass layout and its theme, s
 - **Search** the conversation: the header's search button, or ⌘F.
 - **Questions as buttons**: the agent's permission prompts and questions, and the terminal's own pickers, show as choices you click.
 - **Queued messages**: anything you send while the agent works shows as a queued bubble, with **Send now** and **Edit** for Claude.
+- **Suggested replies**: when the agent finishes, up to three likely next messages show above the message box; tap one to send it.
+- **Session names**: a session renames its tab when its name no longer fits what it's doing, unless you named the tab yourself.
+- **Links and files**: links open in the file's default app (Markdown in Typora). Right-click a file for Open, Reveal in Finder and Copy path.
 
 **Elsewhere in Herdr:**
-- **Tab bar**: a **Move to chat** button on any tab running Claude Code or Codex.
+- **Tab bar**: a new Claude Code or Codex agent opens in a chat, however it was started. Any other tab running one has a **Move to chat** button.
+- **+ menu**: starts a terminal or an agent, without Antigravity, Cursor and Copilot.
 - **Agents list**: clicking an agent that has a chat opens the chat.
-- **Spaces sidebar**: **+** opens the New chat form, where you pick the agent, folder, model and effort.
+- **Folders sidebar**: sessions sorted by the project folder they mostly work in (`contentgen`, `scenekit`…). Click a folder to show its sessions in the tab bar; its **+** starts a chat there. Folders you started chats in lately stay as shortcuts.
+- **Tab bar**: shows only the sessions in the current folder.
+- **Agents list**: grouped by folder.
+- **Outputs panel**: beside Files and Changes, the pages, documents, videos and images a session made, newest first.
+- **Files and Changes panels**: with the right-click file menu.
+- **Terminal links**: ⌘-click a file to open it in its default app (Markdown in Typora); scripts and programs aren't run.
 - **Closing**: closing a chat or its agent's terminal asks before ending the agent.
 
 ### Changes from herdr-chat
@@ -59,7 +68,7 @@ To keep your own layout instead, point its blocks at these mods:
 |---|---|
 | tab bar | `herdr-glass-chat-tabs` |
 | pane header | `herdr-glass-chat-pane` |
-| spaces sidebar | `herdr-glass-chat-spaces` |
+| folders sidebar | `herdr-glass-chat-spaces` |
 | agents list | `herdr-glass-chat-agents` |
 
 The chat itself needs no block.
@@ -70,9 +79,14 @@ The chat itself needs no block.
 |---|---|
 | `mods/chat` | The chat |
 | `mods/herdr-glass-chat-pane` | The pane header: the chat's agent, status, ↑ ↓ and search; closing asks first |
-| `mods/herdr-glass-chat-tabs` | The tab bar with **Move to chat** |
-| `mods/herdr-glass-chat-spaces` | The spaces sidebar, whose **+** opens New chat |
-| `mods/herdr-glass-chat-agents` | The agents list, which opens an agent's chat |
+| `mods/herdr-glass-chat-tabs` | The tab bar: opens new agents in a chat, and **Move to chat** |
+| `mods/herdr-glass-new-menu` | The tab bar's **+** menu |
+| `mods/herdr-glass-chat-spaces` | The Folders sidebar |
+| `mods/herdr-glass-chat-agents` | The agents list, grouped by folder, which opens an agent's chat |
+| `mods/herdr-glass-outputs` | The Outputs panel |
+| `mods/herdr-glass-files`, `mods/herdr-glass-changes` | Herdr's Files and Changes panels, with the file menu |
+| `mods/herdr-glass-file-menu` | Open, Reveal in Finder, Copy path |
+| `mods/herdr-glass-typora` | Terminal link handler: files open in their apps |
 | `mods/herdr-glass-chrome` | The sidebar's top and bottom: brand, Settings, Appearance |
 | `mods/herdr-glass-status` | The status bar |
 | `mods/herdr-glass-toast` | Notifications |
@@ -88,7 +102,7 @@ The chat itself needs no block.
 - It copies attached and pasted files under `~/.config/herdr-app/data/chat/`.
 - The first time the Appearance dialog opens, it copies the gradient pictures into `~/.config/herdr-app/backgrounds/`, so you can add your own there.
 - It uses `osascript` and `pbcopy` on macOS, and `wl-clipboard`, `xclip`, `zenity` or `kdialog` on Linux.
-- It makes no network requests of its own.
+- Suggested replies and session names come from OpenAI's `gpt-5.4-mini` (`mods/chat/ai.py`): it sends the last messages of a session. The key comes from `OPENAI_API_KEY`, else `~/Documents/github/contentgen/.env`; without one, both are simply off. It makes no other network requests of its own.
 
 ## Credits and licenses
 

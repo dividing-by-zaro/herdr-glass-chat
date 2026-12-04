@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Open files in their apps",
+  "link_handlers": [{ "kind": "file", "pattern": "." }]
+}

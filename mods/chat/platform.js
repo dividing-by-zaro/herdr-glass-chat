@@ -1,7 +1,7 @@
 // What the chat needs from the desktop it runs on, for macOS and Linux:
 // the clipboard, the file picker, opening a file, and an image's size.
 // Each tries the macOS tool first, then the Linux ones (Wayland, then X11).
-import { exec } from "herdr";
+import { exec, appHome } from "herdr";
 
 const sh = (script, ...args) => exec("sh", ["-c", script, "sh", ...args]);
 
@@ -35,6 +35,27 @@ export async function pasteImage(path) {
 // Opens a file in the desktop's default app (an image in Preview, say).
 export function openFile(path) {
   return sh(`if command -v open >/dev/null 2>&1 && [ "$(uname)" = Darwin ]; then open "$1"; else xdg-open "$1" >/dev/null 2>&1 & fi`, path);
+}
+
+// glass: a link in a reply. A web or other URL opens as the desktop opens it. A file
+// (a path, ~/path, relative to `folder` — the agent's folder — or a file: URL) opens in its
+// default app (a video in QuickTime, say), Markdown in Typora; a :12 or #L12 line suffix
+// is dropped when the file has none. With no Typora, Markdown opens in the default app too.
+export function openLink(url, folder) {
+  // A link to a heading in the same reply goes nowhere.
+  if (!url || url.startsWith("#")) return Promise.resolve(null);
+  const file = url.startsWith("file://");
+  // A scheme (https:, mailto:) but not a file's line (main.js:12) or a drive (C:\).
+  if (!file && /^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url) && !/^[A-Za-z]:[\\/]/.test(url)) return openFile(url);
+  let path = file ? url.slice(7).replace(/^localhost/, "") : url;
+  try { if (file || /%[0-9A-Fa-f]{2}/.test(path)) path = decodeURIComponent(path); } catch {}
+  return sh(`p="$1"; case "$p" in "~/"*) p="$HOME/\${p#??}";; /*) ;; *) p="$2/$p";; esac
+    [ -e "$p" ] || { q=$(printf '%s' "$p" | sed -E 's/#.*$//; s/(:[0-9]+){1,2}$//'); [ -e "$q" ] && p="$q"; }
+    case "$p" in *.md|*.MD|*.markdown|*.mdown|*.mkd) md=1;; *) md=;; esac
+    if [ "$(uname)" = Darwin ]; then
+      if [ -n "$md" ]; then open -a Typora "$p" 2>/dev/null || open "$p"; else open "$p"; fi
+    elif [ -n "$md" ] && command -v typora >/dev/null 2>&1; then typora "$p" >/dev/null 2>&1 &
+    else xdg-open "$p" >/dev/null 2>&1 & fi`, path, folder || ".");
 }
 
 // The system's file picker, several files at once: their paths, [] when
@@ -82,4 +103,19 @@ export async function imageSize(path) {
   const r = await exec("python3", ["-c", SIZE, path]);
   const [w, h] = r.stdout.trim().split(" ").map(Number);
   return w > 0 && h > 0 ? { w, h } : null;
+}
+
+// glass: one short answer from a small OpenAI model (ai.py beside this file), for session
+// names and next-step suggestions. Resolves to the reply text, or null when it fails.
+export async function askAI(system, user) {
+  try {
+    const r = await exec("python3", [`${appHome()}/mods/chat/ai.py`, system, user], { timeout: 45000 });
+    return r.code === 0 ? r.stdout.trim() : null;
+  } catch { return null; }
+}
+
+// The first JSON object in a model's reply, or null.
+export function replyJSON(text) {
+  const m = /\{[\s\S]*\}/.exec(text ?? "");
+  try { return m ? JSON.parse(m[0]) : null; } catch { return null; }
 }

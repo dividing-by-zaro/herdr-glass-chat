@@ -27,14 +27,19 @@ for p in "$1" $(pgrep -P "$1"); do
 done`;
 
 // Codex keeps its rollout file open; fall back to the newest one for this folder.
+// glass: Codex also keeps its helpers' rollouts open (the approvals reviewer, sub-agents):
+// their session_meta names a parent_thread_id. Those aren't the conversation, so skip them.
 const CODEX = `
+main() { while read -r f; do head -n 1 "$f" | grep -q '"parent_thread_id"' || { echo "$f"; return 0; }; done; return 1; }
 kids=$(pgrep -P "$1" | tr '\\n' ' ')
 grand=$(for k in $kids; do pgrep -P "$k"; done | tr '\\n' ' ')
 for p in "$1" $kids $grand; do
   { lsof -p "$p" -Fn 2>/dev/null | sed -n 's/^n//p'; ls -l "/proc/$p/fd" 2>/dev/null | sed 's/.* -> //'; } | grep '/sessions/.*rollout-.*\\.jsonl$'
-done | head -1 | grep . && exit 0
+done | main && exit 0
 find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -mtime -2 2>/dev/null | xargs ls -t 2>/dev/null | while read -r f; do
-  head -c 20000 "$f" | grep -q "\\"cwd\\":\\"$2\\"" && { echo "$f"; break; }
+  head -c 20000 "$f" | grep -q "\\"cwd\\":\\"$2\\"" || continue
+  head -n 1 "$f" | grep -q '"parent_thread_id"' && continue
+  echo "$f"; break
 done`;
 
 export async function locate(term, kind) {
@@ -66,10 +71,19 @@ export class Tail {
     if (r.code !== 0) throw new Error(r.stderr.trim() || "can't read the session log");
     const s = r.stdout;
     const cut = s.lastIndexOf("\n");
-    if (cut < 0) return [];
+    // glass: one line longer than exec's 8 MiB output cap (an image in a tool result) never
+    // shows its end here: step past what came and drop the rest of that line next time.
+    if (cut < 0) {
+      const bytes = Buffer.from(s, "utf8").length;
+      if (bytes >= 7.5 * 1024 * 1024) { this.offset += bytes; this.partial = true; }
+      return [];
+    }
     const chunk = s.slice(0, cut + 1);
     this.offset += Buffer.from(chunk, "utf8").length;
-    const lines = chunk.split("\n").filter(Boolean);
+    // The end of the line stepped past: up to the first line break.
+    const whole = this.partial ? chunk.slice(chunk.indexOf("\n") + 1) : chunk;
+    this.partial = false;
+    const lines = whole.split("\n").filter(Boolean);
     if (skipFirst) lines.shift();
     return lines;
   }

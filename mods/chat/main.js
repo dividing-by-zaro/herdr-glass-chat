@@ -6,9 +6,9 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, TextareaState, Textarea, Popover, InputState, Input } from "gpui-base";
 import {
-  exec, hc, run, props, terminals, panes, spaces, theme, settings, appHome, home,
+  exec, hc, run, props, terminals, agents, panes, spaces, theme, settings, appHome, home,
   watchFolder, nextCommand, pickFolder, shared, setShared, closeOverlay, machines, notify,
-  window as appWindow,
+  openOverlay, focused, window as appWindow,
 } from "herdr";
 import * as fs from "fs/promises";
 import { Buffer } from "buffer";
@@ -20,7 +20,8 @@ import { emojify, emojiMatches } from "./emoji.js";
 import { parsePrompt, choose, menuAtBottom } from "./prompt.js";
 import { loadCommands, matchCommands } from "./commands.js";
 import { sessionOf, listSessions, codexCalls } from "./sdk.js";
-import { copyText, pasteImage, openFile, pickFiles, imageSize } from "./platform.js";
+import { copyText, pasteImage, openFile, openLink, pickFiles, imageSize, askAI, replyJSON } from "./platform.js";
+import { projectOf, containers } from "./folders.js";
 import { herdr, chatTab, away, hide, show } from "./backstage.js";
 
 const ASK_FIRST = "Answer the question above first.";
@@ -63,7 +64,7 @@ const activeSpace = () => spaces().find((s) => s.active) ?? null;
 // the New chat dialog, and a closed dialog's unfinished tasks are cancelled.
 const NEW_SPACE = `
 H=$(command -v herdr-app || echo "$HOME/.local/bin/herdr-app")
-out=$("$H" do space.new "$1") || { echo "$out" >&2; exit 1; }
+out=$("$H" do "\${3:-space.new}" "$1") || { echo "$out" >&2; exit 1; }
 term=$(printf '%s\n' "$out" | sed -n 's/.*"terminal": *"\\([^"]*\\)".*/\\1/p')
 [ -n "$term" ] || { echo "$out" >&2; exit 1; }
 "$H" do pane.focus "{\\"terminal\\":\\"$term\\"}" >/dev/null
@@ -110,6 +111,14 @@ function shellCommands(code) {
   return (prompted.length ? prompted.map((l) => l.replace(/^\s*[$%>]\s/, "")) : lines).join("\n").trim();
 }
 
+// glass: text as a fenced block whose fence outlasts any ~ run inside it, so a line of
+// ~~~~ in a command or its output can't end the block early.
+function fenced(text, lang = "text") {
+  const runs = (text.match(/^\s*~{3,}/gm) ?? []).map((r) => r.trim().length);
+  const fence = "~".repeat(Math.max(4, ...runs.map((n) => n + 1)));
+  return `${fence}${lang}\n${text}\n${fence}`;
+}
+
 // A reply cut into markdown and fenced code blocks: [{ md } | { code, lang, fence }].
 // Fences may be indented (a block inside a list item); its lines lose that indent.
 function splitCode(text) {
@@ -117,7 +126,10 @@ function splitCode(text) {
   const out = [];
   let md = [];
   for (let i = 0; i < lines.length; i++) {
-    const open = /^(\s{0,6})(`{3,}|~{3,})\s*([\w+.-]*)\s*$/.exec(lines[i]);
+    // glass: the language is the info string's first word ("```python title=x" too); a
+    // backtick fence's info string can't hold a backtick.
+    const open = /^(\s{0,6})(`{3,}|~{3,})\s*([\w+.#-]*)([^\n]*)$/.exec(lines[i]);
+    if (open && open[2][0] === "`" && open[4].includes("`")) { md.push(lines[i]); continue; }
     if (!open) { md.push(lines[i]); continue; }
     const [, indent, fence, lang] = open;
     let j = i + 1;
@@ -167,6 +179,39 @@ const toolTarget = (i) => {
   if (/^[~/]|^[A-Za-z]:\\/.test(c) && !/\s/.test(c)) return c.split("/").pop();
   return i.summary || c;
 };
+// glass: the one file a Read/Edit/Write-style call worked on, as an absolute path (relative
+// ones from the agent's folder), or null.
+function toolFile(i, folder) {
+  if (toolKind(i.name)?.[2] !== "file") return null;
+  const c = (i.command || "").trim();
+  if (!c || /[\n,]/.test(c) || /\s{2}/.test(c)) return null;
+  if (c.startsWith("/")) return c;
+  if (c.startsWith("~/")) return `${home()}/${c.slice(2)}`;
+  return folder && !/^[a-z]+:/i.test(c) ? `${folder}/${c}` : null;
+}
+
+// glass: Open / Reveal in Finder / Copy path for a file (herdr-glass-file-menu).
+function fileMenu(path, on) {
+  openOverlay({ mod: "herdr-glass-file-menu", kind: "popup", width: 210, height: (on ? 1 : 3) * 31 + 10, props: { path, on } });
+}
+
+// glass: a path a tool call or reply names, made absolute (relative ones from `cwd`).
+function absPath(p, cwd) {
+  p = (p ?? "").trim().replace(/^["']|["']$/g, "");
+  if (!p || /^[a-z][a-z0-9+.-]*:/i.test(p)) return null;
+  if (p.startsWith("~/")) return `${home()}/${p.slice(2)}`;
+  if (p.startsWith("/")) return p;
+  return cwd && /^[\w.-]/.test(p) ? `${cwd}/${p}`.replace(/\/\.\//g, "/") : null;
+}
+
+// What a session made that a person opens: pages, documents, media, images, tables.
+const OUTPUT_EXT = /\.(html?|md|markdown|pdf|mp4|mov|webm|m4a|mp3|wav|png|jpe?g|gif|webp|svg|csv|tsv|xlsx|docx|pptx|txt)$/i;
+const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit|apply_patch|patch|create)$/i;
+
+const SUGGEST_PROMPT = `You suggest what a person will most likely type next to their coding agent, like the suggested replies in the Claude app. Reply with JSON only: {"suggestions": ["..."]}. Give 1 to 3 replies written as the person would type them, at most 10 words each, the most likely first. If the agent asked a question, give the likely answers. If it reported finished work, give natural next steps (for example "Open it", "Commit and push"). Never suggest something the agent already did, and nothing risky the person didn't ask about. Give an empty list when nothing is clearly useful.`;
+
+const NAME_PROMPT = `You name a coding agent's session for a list of sessions. Reply with JSON only: {"fits": true|false, "name": "..."}. "name" is 2 to 5 words, sentence case, no quotes or ending punctuation, saying what the session is mostly about now (the work, not the folder). "fits" is true when the current name still describes it well enough; then repeat the current name.`;
+
 function toolsLine(items) {
   const counts = new Map();
   for (const i of items) {
@@ -215,7 +260,7 @@ export default class Chat extends View {
     this.watches = {};
     this.cmds = null; // the / menu's commands for this agent and folder
     this.menuSel = 0;
-    this.cfg = { kind: shared("chat.kind") ?? "claude", machine: p.machine ?? null, folder: null, model: null, effort: null };
+    this.cfg = { kind: shared("chat.kind") ?? "claude", machine: p.machine ?? null, folder: p.folder ?? null, model: null, effort: null };
 
     this.input = TextareaState.new({ placeholder: this.dialog ? "What should the agent do? (optional)" : "Ask anything" });
     this.input.set_auto_grow(1, 10);
@@ -379,7 +424,7 @@ export default class Chat extends View {
     this.ran = id;
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await hc(["send", con.terminal, shellCommands(code)]);
+      const r = await hc(["send", con.terminal, "--", shellCommands(code)]);
       if (r.code !== 0) this.error = `Couldn't run it in ${con.terminal}: ${r.stderr.trim() || "hc send failed"}`;
       await exec("sh", ["-c", "sleep 1.5"]);
       if (this.ran === id) this.ran = null;
@@ -391,13 +436,15 @@ export default class Chat extends View {
   // a Copy button and a Play button: shell code runs in a console beside the
   // chat when one is open; otherwise Play puts the code in the message box.
   reply(e, t) {
-    const parts = splitCode(e.text ?? "");
+    // glass: split once per text, not on every redraw (each scroll step redraws).
+    if (e._split?.text !== e.text) e._split = { text: e.text, parts: splitCode(e.text ?? "") };
+    const parts = e._split.parts;
     if (parts.length === 1 && parts[0].md != null) return div().w_full().child(this.markdown(e.key, e.text));
     return v_flex().w_full().gap(8).children(parts.map((p, n) => {
       if (p.md != null) return div().w_full().child(this.markdown(`${e.key}-${n}`, p.md));
       const id = `${e.key}-${n}`;
       const done = this.copied === id;
-      const con = SHELL_LANGS.has(p.lang.toLowerCase()) ? this.shellPane() : null;
+      const con = SHELL_LANGS.has(p.lang.toLowerCase()) ? this.frameShell() : null;
       const conName = con && ((con.program?.shell && con.program.name) || con.title || con.terminal);
       const btn = (name, icon, tip, action) => div().id(`${name}-${id}`).size(26).flex().items_center().justify_center().rounded(6)
         .cursor_pointer().bg(t.background).border_1().border_color(t.border).text_color(t.muted)
@@ -836,7 +883,7 @@ export default class Chat extends View {
             .child(div().flex_1().text_size(12.5).child(o))))))
       .when(!q && shown.length > 0, (el) => el.child(div().id("panel-screen").max_h(360).overflow_y_scrollbar().text_size(11.5).text_color(t.foreground)
         .when(Boolean(mono), (d) => d.font_family(mono))
-        .child(this.markdown("panel-screen", "~~~~text\n" + shown.join("\n") + "\n~~~~"))))
+        .child(this.markdown("panel-screen", fenced(shown.join("\n"))))))
       .child(h_flex().gap(6).flex_wrap().items_center()
         .child(key("up", "↑")).child(key("down", "↓")).child(key("left", "←")).child(key("right", "→"))
         .child(key("tab", "Tab")).child(key("space", "Space")).child(key("enter", "Enter")).child(key("esc", "Esc"))
@@ -892,12 +939,172 @@ export default class Chat extends View {
     }
   }
 
+  // glass: the session's folders and files, as paths its tool calls touched, oldest first.
+  touched() {
+    const term = this.terminal();
+    const cwd = term?.foreground?.cwd ?? term?.cwd ?? null;
+    const out = [];
+    for (const e of this.t?.entries.slice(-400) ?? []) {
+      if (e.kind !== "tools") continue;
+      for (const i of e.items) {
+        const kind = toolKind(i.name)?.[2], c = i.command || "";
+        if (kind === "file") for (const p of c.split(", ")) { const a = absPath(p, cwd); if (a) out.push(a); }
+        else if (kind === "command") {
+          for (const m of c.matchAll(/(?:^|[;&|(]\s*|\s)(?:cd|pushd)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)/g)) { const a = absPath(m[1], cwd); if (a) out.push(a); }
+          for (const m of c.matchAll(/\s-C\s+("[^"]+"|[^\s;&|)]+)/g)) { const a = absPath(m[1], cwd); if (a) out.push(a); }
+          for (const m of c.matchAll(/(?:^|[\s"'=(])((?:~|\/Users)\/[^\s"'`;|&()<>]+)/g)) { const a = absPath(m[1], cwd); if (a) out.push(a); }
+        }
+      }
+    }
+    return out;
+  }
+
+  // glass: the project folder the session mostly works in: the one its recent tool calls
+  // touch most (its own folder counts a little extra), as the sidebar groups sessions.
+  mainFolder() {
+    const term = this.terminal();
+    const own = projectOf(term?.foreground?.cwd ?? term?.cwd);
+    const counts = new Map(), last = new Map();
+    const add = (proj, w, n) => {
+      const name = proj?.split("/").pop();
+      if (!name || name.startsWith(".") || name === "Library") return;
+      counts.set(proj, (counts.get(proj) ?? 0) + w);
+      last.set(proj, n);
+    };
+    if (own) add(own, 3, -1);
+    this.touched().slice(-120).forEach((p, n) => {
+      const proj = projectOf(p);
+      if (proj && containers().some((c) => proj.startsWith(c + "/"))) add(proj, 1, n);
+    });
+    let best = null;
+    for (const [p, c] of counts) if (!best || c > counts.get(best) || (c === counts.get(best) && last.get(p) > last.get(best))) best = p;
+    return best && (counts.get(best) >= 3 || !own) ? best : own;
+  }
+
+  // glass: what the session made, newest first: files its tools wrote and files its replies
+  // point at, of the kinds a person opens.
+  outputs() {
+    const term = this.terminal();
+    const cwd = term?.foreground?.cwd ?? term?.cwd ?? null;
+    const seen = new Map();
+    let n = 0;
+    const add = (p) => {
+      if (!p) return;
+      p = p.replace(/[.,:;)\]]+$/, "");
+      if (p.startsWith("file://")) { try { p = decodeURIComponent(p.slice(7)); } catch { return; } }
+      const a = absPath(p, cwd);
+      if (!a || !OUTPUT_EXT.test(a)) return;
+      seen.delete(a);
+      seen.set(a, n++);
+    };
+    for (const e of this.t?.entries ?? []) {
+      if (e.kind === "tools") { for (const i of e.items) if (WRITES.test(i.name)) for (const p of (i.command || "").split(", ")) add(p); }
+      else if (e.kind === "assistant") {
+        for (const m of (e.text ?? "").matchAll(/\]\(([^)\s]+)\)/g)) add(m[1]);
+        for (const m of (e.text ?? "").matchAll(/(?:^|[\s`"'(])((?:~|\/Users|\/private|\/tmp)\/[^\s`"'<>)]+)/g)) add(m[1]);
+      }
+    }
+    return [...seen.keys()].reverse().slice(0, 80);
+  }
+
+  // glass: shares the session's folder and outputs with the sidebar, tab bar and Outputs panel.
+  publish() {
+    if (this.dialog || !this.term || !this.t) return;
+    const local = !machineOf(this.term);
+    const folder = local ? this.mainFolder() : null;
+    if (folder !== this.folderSent) { this.folderSent = folder; setShared(`glass.folder:${this.term}`, folder ? { path: folder } : null); }
+    const outs = local ? this.outputs() : [];
+    const json = JSON.stringify(outs);
+    if (json !== this.outputsSent) { this.outputsSent = json; setShared(`glass.outputs:${this.term}`, outs); }
+  }
+
+  // glass: is this chat on screen: its tab shown in the shown space, the window visible.
+  onScreen(mine = this.myPane()) {
+    if (!mine || !appWindow()?.visible) return false;
+    const space = spaces().find((s) => s.active);
+    return Boolean(space?.tabs?.some((x) => x.id === mine.tab && x.active));
+  }
+
+  // glass: one-tap next steps, as the Claude app suggests them: asked for once per finished
+  // reply, when the chat is on screen.
+  suggestNext(cx) {
+    if (this.dialog || !this.t || !this.term || this.pending.length || this.idleAsk) return;
+    const term = this.terminal();
+    if (!["idle", "done"].includes(term?.status)) return;
+    const ents = this.t.entries;
+    const last = [...ents].reverse().find((e) => e.kind === "assistant" || e.kind === "user");
+    if (!last || last.kind !== "assistant" || this.suggest?.key === last.key || !this.onScreen()) return;
+    const asked = [...ents].reverse().find((e) => e.kind === "user" && !e.command)?.text ?? "";
+    this.suggest = { key: last.key, items: [] };
+    cx.spawn(async (cx) => {
+      const r = replyJSON(await askAI(SUGGEST_PROMPT, `The person's last message:\n${asked.slice(-1500)}\n\nThe agent's reply:\n${(last.text ?? "").slice(-3500)}`));
+      const items = (Array.isArray(r?.suggestions) ? r.suggestions : []).filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()).slice(0, 3);
+      if (this.suggest?.key === last.key) { this.suggest = { key: last.key, items }; cx.notify(); }
+    });
+  }
+
+  // The suggestions for the reply now at the bottom, if it's still the latest.
+  suggestions() {
+    const last = this.t && [...this.t.entries].reverse().find((e) => e.kind === "assistant" || e.kind === "user");
+    return last && this.suggest?.key === last.key && !this.pending.length ? this.suggest.items : [];
+  }
+
+  // glass: names the session's tab after what it's about, and again when that changes
+  // (checked every few messages), unless the person gave the tab a name of their own.
+  autoName(cx) {
+    if (this.dialog || !this.t || this.naming || !this.term) return;
+    const term = this.terminal();
+    if (!["idle", "done"].includes(term?.status)) return;
+    const mine = this.myPane();
+    const tab = mine && spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === mine.tab);
+    if (!tab) return;
+    const key = `glass.autoname:${tab.id}`, auto = shared(key);
+    if (tab.named && tab.name !== auto?.name) return;
+    const users = this.t.entries.filter((e) => e.kind === "user" && !e.command && e.text);
+    const n = users.length;
+    if (!n || (auto && n - (auto.at ?? 0) < 4)) return;
+    this.naming = true;
+    cx.spawn(async () => {
+      try {
+        const current = tab.named ? tab.name : this.t.title || "";
+        const asked = [...new Set([users[0], ...users.slice(-8)])].map((e) => "- " + e.text.replace(/\s+/g, " ").slice(0, 240)).join("\n");
+        const r = replyJSON(await askAI(NAME_PROMPT, `Current name: ${current || "(none)"}\nWhat the person asked, oldest first:\n${asked}`));
+        const name = typeof r?.name === "string" ? r.name.trim().replace(/^["']|["'.]$/g, "").slice(0, 60) : "";
+        if (!r) return;
+        if (name && (!r.fits || !tab.named) && name !== tab.name) {
+          run("tab.rename", { id: tab.id, name });
+          setShared(key, { name, at: n });
+        } else setShared(key, { name: tab.named ? tab.name : null, at: n });
+      } finally { this.naming = false; }
+    });
+  }
+
+  // glass: Herdr counts a finished agent as looked at only when its terminal has focus,
+  // and with a chat that's hidden: the dot stayed "done". Looking at the chat (its pane
+  // focused, the window on screen) records the turn as seen, as focusing the terminal does.
+  markSeen(term, mine) {
+    // The window's focused pane, not just the one focused within its tab.
+    if (!term || !mine || focused()?.pane !== mine.pane || !appWindow()?.visible) return;
+    const turn = term.turn ?? 0;
+    const seen = Number(term.labels?.["herdr.seen"] ?? 0);
+    if (turn <= seen || term.status === "working" || this.seenTurn === `${this.term}:${turn}`) return;
+    if (!agents().some((a) => a.address === this.term && a.status === "done")) return;
+    this.seenTurn = `${this.term}:${turn}`;
+    // hc resolves with a non-zero code rather than rejecting: retry on the next check then.
+    hc(["label", this.term, `herdr.seen=${turn}`]).then((r) => { if (r.code !== 0) this.seenTurn = null; }, () => { this.seenTurn = null; });
+  }
+
   check(cx) {
     this.checked = Date.now();
     const term = this.terminal();
     const mine = this.myPane();
     if (mine) this.pane = mine.pane;
     this.keepAway();
+    this.markSeen(term, mine);
+    if (this.typing && !this.idleAsk && term?.status !== "blocked") this.typing = false;
+    this.publish();
+    this.suggestNext(cx);
+    this.autoName(cx);
     const kind = agentKind(term);
     this.loadCmds(term, kind, cx);
     // A loop that went quiet has stopped (a reload of the mod ends its tasks
@@ -1155,7 +1362,16 @@ export default class Chat extends View {
     if (cmd?.action && this.hostCommand(cmd, text.replace(/^\/\S+\s*/, ""), cx)) return cx.notify();
     const files = this.attach.map((a) => a.path);
     if (this.dialog) return this.startChat(text, files, cx);
-    if (this.idleAsk) { this.error = ASK_FIRST; return cx.notify(); }
+    // glass: hc send won't type into a program that's asking something: keep the text.
+    // glass: the question's "Type your own answer" is chosen: the text answers it.
+    if (this.typing && text && (this.idleAsk || this.terminal()?.status === "blocked")) {
+      this.input.set_value("");
+      this.typing = false;
+      this.screen = this.idleAsk = null;
+      hc(["send", "--force", this.term, "--", text]).then((r) => { if (r.code !== 0) { this.input.set_value(text); this.error = "Couldn't send the answer"; } });
+      return cx.notify();
+    }
+    if (this.idleAsk || (!this.dialog && this.terminal()?.status === "blocked")) { this.error = ASK_FIRST; return cx.notify(); }
     // A lone "/" would open the terminal's own menu and run its first command.
     if (!this.term || ((!text || text === "/") && !files.length)) { if (!files.length) this.input.set_value(""); return; }
     this.input.set_value("");
@@ -1180,8 +1396,15 @@ export default class Chat extends View {
     }
     const message = [...paths.map(shellEscape), text].filter(Boolean).join(" ");
     if (!message) return;
-    const r = await hc(["send", this.term, message]);
+    const r = await hc(["send", this.term, "--", message]);
     this.error = r.code === 0 ? null : r.stderr.trim() || "send failed";
+    // glass: not sent: no "sending" bubble, and the text back in the box (unless something
+    // new was typed meanwhile), so it isn't lost.
+    if (r.code !== 0) {
+      const i = this.pending.findIndex((p) => p.text === text);
+      if (i >= 0) this.pending.splice(i, 1);
+      if (!this.input.value().trim()) this.input.set_value(text);
+    }
     cx.notify();
   }
 
@@ -1201,9 +1424,15 @@ export default class Chat extends View {
         const recent = (shared("chat.recent") ?? []).filter((x) => !(x.folder === folder && x.machine === machine));
         setShared("chat.recent", [{ folder, machine }, ...recent].slice(0, 6));
         setShared("chat.kind", kind);
-        const spec = { folder, machine: machine ?? "", argv: launchArgv(kind, model, effort), ...(task ? { task } : {}) };
+        // glass: sessions are grouped by folder, not by space: on the shown space's machine a
+        // new chat is a tab in that space; elsewhere it needs a space on that machine.
+        const here = activeSpace();
+        const inTab = here && (here.machine ?? null) === (machine ?? null);
+        const spec = inTab
+          ? { space: here.id, folder, argv: launchArgv(kind, model, effort), ...(task ? { task } : {}) }
+          : { folder, machine: machine ?? "", argv: launchArgv(kind, model, effort), ...(task ? { task } : {}) };
         const chatProps = { terminal: "__TERM__", started: true, model, effort };
-        const r = await exec("sh", ["-c", NEW_SPACE, "sh", JSON.stringify(spec), JSON.stringify(chatProps)]);
+        const r = await exec("sh", ["-c", NEW_SPACE, "sh", JSON.stringify(spec), JSON.stringify(chatProps), inTab ? "tab.new" : "space.new"]);
         if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't start the chat");
         closeOverlay(props().overlay);
       } catch (e) {
@@ -1241,6 +1470,12 @@ export default class Chat extends View {
   applyModel(model, effort, cx) {
     const kind = this.t?.kind ?? agentKind(this.terminal());
     if (!kind || this.switching) return;
+    // glass: Claude's /model sent mid-turn waits in its queue and runs after its settings file
+    // is put back, saving the model as the default after all: only switch between turns.
+    if (kind === "claude" && ["working", "blocked"].includes(this.terminal()?.status)) {
+      this.error = "Change the model once Claude has finished this turn.";
+      return cx.notify();
+    }
     const cur = this.current();
     this.switching = true;
     cx.spawn(async (cx) => {
@@ -1387,11 +1622,18 @@ export default class Chat extends View {
     const k = Math.min(1, maxW / c.w, maxH / c.h);
     return div().id(`img-${ref}`).cursor_pointer().rounded(8).overflow_hidden().border_1().border_color(t.border)
       .tooltip("Open").on_click(() => openFile(c.abs))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); fileMenu(c.abs, null); })
       .child(image(c.rel).w(Math.round(c.w * k)).h(Math.round(c.h * k)));
   }
 
   markdown(id, text) {
-    return TextView.markdown(id, text).selectable(true);
+    // glass: Markdown file links open in Typora (see openLink).
+    return TextView.markdown(id, text).selectable(true).on_link_click((url) => {
+      const term = terminals().find((x) => x.address === this.term);
+      // Another machine's files aren't here to open.
+      if (machineOf(this.term)) openFile(url);
+      else openLink(url, term?.foreground?.cwd ?? term?.cwd);
+    });
   }
 
   entry(e, t, last) {
@@ -1428,7 +1670,7 @@ export default class Chat extends View {
           .child(div().child(`Output · ${lines.length} line${lines.length === 1 ? "" : "s"}`))
           .child(this.toggle(id, open, t)))
         .when(open, (el) => el.child(div().w_full().rounded(10).bg(t.surface).text_size(12).text_color(t.muted)
-          .child(this.markdown(id, "~~~~text\n" + shown.join("\n") + "\n~~~~"))));
+          .child(this.markdown(id, fenced(shown.join("\n"))))));
     }
     if (e.kind === "note") {
       const text = e.text.length > 400 ? e.text.slice(0, 400) + "…" : e.text;
@@ -1482,8 +1724,10 @@ export default class Chat extends View {
     const detail = Boolean(command) || hasResult;
     const result = (i.result ?? "").split("\n");
     const clipped = result.length > 30 ? [...result.slice(0, 30), `… ${result.length - 30} more lines`] : result;
+    const file = toolFile(i, this.frameFolder());
     return v_flex().pl(16).gap(4)
       .child(h_flex().id(`tc-${id}`).gap(8).items_center().text_size(13).rounded(6)
+        .when(Boolean(file), (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); fileMenu(file, machineOf(this.term)); }))
         .when(detail, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { open ? this.open.delete(id) : this.open.add(id); cx.notify(); }))
@@ -1493,9 +1737,9 @@ export default class Chat extends View {
         .when(i.error, (el) => el.child(div().flex_none().pr(4).text_size(12).text_color(t.blocked).child("error"))))
       .when(i.images.length > 0, (el) => el.child(h_flex().pl(18).flex_wrap().gap(6).children(i.images.map((im) => this.img(im.ref, t, 280, 200)))))
       .when(open && Boolean(command), (el) => el.child(div().pl(18).text_size(12)
-        .child(this.markdown(`${id}-cmd`, "~~~~text\n" + command + "\n~~~~"))))
+        .child(this.markdown(`${id}-cmd`, fenced(command)))))
       .when(open && hasResult, (el) => el.child(div().ml(18).rounded(6).border_1().border_color(i.error ? t.blocked : t.border).text_size(12)
-        .child(this.markdown(`${key}-r${n}`, "~~~~text\n" + clipped.join("\n") + "\n~~~~"))));
+        .child(this.markdown(`${key}-r${n}`, fenced(clipped.join("\n"))))));
   }
 
   // Model and effort picks, for a new chat or the running one.
@@ -1570,6 +1814,20 @@ export default class Chat extends View {
       .child(div().flex_none().text_size(12.5).text_color(t.dim).child(this.search.value().trim() ? `${this.matches ?? 0} match${this.matches === 1 ? "" : "es"}` : ""))
       .child(div().id("search-close").flex_none().px(6).py(2).rounded(5).cursor_pointer().text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.closeSearch(cx)).child("×"));
+  }
+
+  // glass: what every row of one redraw would otherwise look up again (each lookup copies
+  // the whole pane or terminal list): read once per frame.
+  frameFolder() {
+    const f = this.frame ??= {};
+    if (!("folder" in f)) { const term = this.terminal(); f.folder = term?.foreground?.cwd ?? term?.cwd ?? null; }
+    return f.folder;
+  }
+
+  frameShell() {
+    const f = this.frame ??= {};
+    if (!("shell" in f)) f.shell = this.shellPane();
+    return f.shell;
   }
 
   measured(key, el) {
@@ -1685,6 +1943,7 @@ export default class Chat extends View {
     this.settle();
     const { start, ents } = this.shown();
     const shown = ents.slice(start);
+    this.frame = {};
     this.rows = [...shown.map((e) => ({ key: e.key, mine: e.kind === "user" && !e.command })), ...this.pending.map((_p, i) => ({ key: `pending-${i}`, mine: false }))];
     this.earlierLeft = start > 0;
     // The conversation sits in a centered column as wide as the message card.
@@ -1712,7 +1971,11 @@ export default class Chat extends View {
 ;
 
     const scroll = div().id("scroll").relative().flex_1().min_h(0).overflow_hidden()
-      .on_size_change((size, cx) => { this.viewH = size.height; this.width = size.width; this.clamp(); cx.notify(); })
+      .on_size_change((size, cx) => {
+        // Rows rewrap at a new width: measure them all again.
+        if (Math.abs(size.width - (this.width ?? 0)) > 1) this.heights = {};
+        this.viewH = size.height; this.width = size.width; this.clamp(); cx.notify();
+      })
       .on_scroll_wheel((e, cx) => { this.off += e.delta.y; this.clamp(); cx.notify(); })
       .child(content);
 
@@ -1745,30 +2008,62 @@ export default class Chat extends View {
 
   // A question on the agent's terminal: its text, and its choices as buttons
   // that move the selection there and confirm. Without a menu, the screen itself.
-  promptBox(title, t) {
+  promptBox(_title, t) {
     const form = this.idleAsk === "form";
     const q = form ? null : parsePrompt(this.screen);
     const key = (k, label) => this.button(`key-${k}`, label, () => hc(["keys", this.term, k]), t);
     const mono = settings().font_family;
     const lines = (this.screen ?? "").split("\n").filter((l, i, a) => l.trim() || (i > 0 && a[i - 1].trim()));
-    return v_flex().p(12).gap(10).rounded(10).border_1().border_color(t.blocked).bg(t.background)
-      .child(div().font_semibold().text_size(12.5).text_color(t.blocked).child(title))
-      .when(Boolean(q?.question), (el) => el.child(div().text_size(12.5).child(this.markdown("question", q.question))))
-      .when(Boolean(q), (el) => el.child(v_flex().gap(6).children(q.options.map((o, n) =>
-        h_flex().id(`choice-${n}`).px(12).py(8).gap(10).rounded(8).cursor_pointer().border_1()
-          .border_color(n === q.selected ? t.accent : t.border).bg(n === q.selected ? t.selected : t.surface)
-          .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => { hc(["keys", this.term, ...choose(q.selected, n)]); this.screen = this.idleAsk = null; cx.notify(); })
-          .child(div().flex_none().w(16).text_color(t.dim).child(String(n + 1)))
-          .child(div().flex_1().text_size(12.5).child(o))))))
-      .when(!q && lines.length > 0, (el) => el.child(div().text_size(11.5).text_color(t.muted)
+    // glass: a friendly card (the accent color, not the alarm red), the question's steps,
+    // and each choice as its label over its description, wrapping inside the card.
+    const who = { claude: "Claude", codex: "Codex" }[agentKind(this.terminal())] ?? "The agent";
+    const items = q ? (q.items ?? q.options.map((label) => ({ label, desc: "" }))) : [];
+    const pick = (n, cx) => { hc(["keys", this.term, ...choose(q.selected, n)]); this.screen = this.idleAsk = null; this.typing = false; cx.notify(); };
+    const choice = (o, n) => {
+      const on = n === q.selected;
+      const rec = /\s*\(recommended\)\s*/i.test(o.label);
+      const label = o.other ? "Type your own answer" : o.label.replace(/\s*\(recommended\)\s*/i, " ").trim();
+      return h_flex().id(`choice-${n}`).w_full().min_w(0).px(14).py(10).gap(12).items_start().rounded(10).cursor_pointer().border_1()
+        .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.surface)
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          if (!o.other) return pick(n, cx);
+          // Move to the free-text choice; what's typed in the message box goes there.
+          hc(["keys", this.term, ...choose(q.selected, n).slice(0, -1)]);
+          this.typing = true;
+          cx.notify();
+        })
+        .child(div().flex_none().w(18).pt(1).text_size(12).text_color(t.dim).child(String(n + 1)))
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(h_flex().min_w(0).gap(8).items_center().flex_wrap()
+            .child(div().min_w(0).text_size(13).font_medium().text_color(t.foreground).child(label + (o.current ? " ✓" : "")))
+            .when(rec, (el) => el.child(div().flex_none().text_size(11).text_color(t.accent).child("Recommended"))))
+          .when(Boolean(o.desc), (el) => el.child(div().min_w(0).text_size(12).text_color(t.muted).child(o.desc)))
+          .when(Boolean(o.other && this.typing), (el) => el.child(div().text_size(12).text_color(t.accent).child("Type it in the message box below and press Enter"))));
+    };
+    const steps = q?.steps ?? [];
+    return v_flex().w_full().min_w(0).p(16).gap(12).rounded(14).border_1().border_color(t.accent).bg(t.background)
+      .child(h_flex().gap(8).items_center()
+        .child(div().size(8).rounded(4).flex_none().bg(t.accent))
+        .child(div().font_semibold().text_size(13).text_color(t.foreground).child(`${who} has a question`))
+        .when(steps.length > 1, (el) => el.child(div().flex_1()).child(div().text_size(11.5).text_color(t.dim)
+          .child(`${Math.min((q.step < 0 ? steps.length : q.step) + 1, steps.length)} of ${steps.length}`))))
+      .when(steps.length > 1, (el) => el.child(h_flex().gap(6).flex_wrap().children(steps.map((x, i) =>
+        div().px(10).py(4).rounded(8).text_size(12)
+          .when(i === q.step, (d) => d.bg(t.selected).text_color(t.foreground).border_1().border_color(t.accent))
+          .when(i !== q.step, (d) => d.text_color(x.done ? t.foreground : t.muted).border_1().border_color(t.border))
+          .child(x.done ? `✓ ${x.label}` : x.label)))))
+      .when(Boolean(q?.question), (el) => el.child(div().min_w(0).text_size(13).child(this.markdown("question", q.question))))
+      .when(Boolean(q), (el) => el.child(v_flex().w_full().min_w(0).gap(8).children(items.map(choice))))
+      .when(!q && lines.length > 0, (el) => el.child(div().min_w(0).text_size(11.5).text_color(t.muted)
         .when(Boolean(mono), (d) => d.font_family(mono))
-        .child(this.markdown("screen", "~~~~text\n" + lines.slice(-24).join("\n") + "\n~~~~"))))
+        .child(this.markdown("screen", fenced(lines.slice(-24).join("\n"))))))
       .child(h_flex().gap(6).flex_wrap()
         .when(!q, (el) => el.child(key("up", "↑")).child(key("down", "↓"))
           .when(form, (el) => el.child(key("left", "←")).child(key("right", "→")))
           .child(key("enter", "Enter")))
-        .child(key("esc", "Esc")));
+        .when(steps.length > 1 && q.step > 0, (el) => el.child(key("left", "Back")))
+        .child(this.button("key-esc", "Cancel", () => { hc(["keys", this.term, "esc"]); this.typing = false; }, t)));
   }
 
   // The message box: one card with the text on top and its controls under it.
@@ -1786,7 +2081,8 @@ export default class Chat extends View {
       .bg(t.background).shadow_sm()
       .when(this.attach.length > 0, (el) => el.child(h_flex().px(12).pt(12).gap(8).flex_wrap().children(this.attach.map((a, n) =>
         div().relative()
-          .child(a.image ? this.img(a.image.ref, t, 96, 72) : div().px(10).py(8).rounded(8).bg(t.raised).text_size(11.5).child(a.name))
+          .child(a.image ? this.img(a.image.ref, t, 96, 72) : div().id(`att-${n}`).px(10).py(8).rounded(8).bg(t.raised).text_size(11.5)
+            .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); fileMenu(a.path, null); }).child(a.name))
           .child(div().id(`rm-${n}`).absolute().top(-6).right(-6).size(18).rounded_full().flex().items_center().justify_center()
             .bg(t.foreground).text_color(t.background).text_size(11).cursor_pointer().hover((s) => s.opacity(0.8))
             .on_click((_e, cx) => { this.attach.splice(n, 1); cx.notify(); }).child("×"))))))
@@ -1829,6 +2125,12 @@ export default class Chat extends View {
       .when(Boolean(this.slash()), (el) => el.child(h_flex().w_full().justify_center().child(this.commandMenu(t))))
       .when(!this.slash() && Boolean(this.emojiMenu()), (el) => el.child(h_flex().w_full().justify_center().child(this.emojiView(t))))
       .when(!this.slash() && Boolean(this.mentionMenu()), (el) => el.child(h_flex().w_full().justify_center().child(this.mentionView(t))))
+      // glass: one-tap next steps for the latest reply (suggestNext): a tap sends it.
+      .when(!this.dialog && !typed && !working && status !== "blocked" && !this.idleAsk && this.suggestions().length > 0, (el) => el.child(h_flex().w_full().justify_center()
+        .child(h_flex().w_full().max_w(900).gap(6).flex_wrap().children(this.suggestions().map((x, i) => div().id(`suggest-${i}`)
+          .px(10).py(5).rounded(14).border_1().border_color(t.border).bg(t.surface).text_size(12.5).text_color(t.foreground)
+          .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Send this")
+          .on_click((_e, cx) => { this.suggest = null; this.input.set_value(x); this.send(cx); }).child(x))))))
       .child(h_flex().w_full().justify_center().child(card));
   }
 

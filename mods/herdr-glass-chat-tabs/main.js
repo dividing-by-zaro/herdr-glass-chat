@@ -6,6 +6,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, exec, notify, openOverlay, theme, window, shared, layout, settings } from "herdr";
+import { folderOfTab } from "./folders.js";
 
 // glass: true when this mod's block has blocks after it in its row, such as a mod's own
 // panel button; then they carry the bar's right edge and this one ends with the 3px gap.
@@ -64,12 +65,34 @@ function chatTabOf(pane) {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_props, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     try { this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}"); } catch { this.panels = {}; }
     if (!this.panels || typeof this.panels !== "object" || Array.isArray(this.panels)) this.panels = {};
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    // chat: when each Claude or Codex terminal without a chat was first seen (null: leave it).
+    this.agentsSeen = null;
+    cx.timer.every(500, (cx) => this.chatNewAgents(cx));
+  }
+
+  // chat: a new Claude or Codex terminal opens in a chat. One that has run 1.5 s with no chat
+  // in its tab (the New chat form adds its own) gets one; those running when Herdr started,
+  // or whose chat was closed, are left as they are.
+  chatNewAgents(cx) {
+    const now = Date.now();
+    const open = panes().filter((p) => p.terminal && isAgent(p) && !hasChat(p));
+    if (!this.agentsSeen) {
+      this.agentsSeen = new Map(open.map((p) => [p.terminal, null]));
+      return;
+    }
+    for (const p of open) {
+      const at = this.agentsSeen.get(p.terminal);
+      if (at === undefined) this.agentsSeen.set(p.terminal, now);
+      if (at == null || now - at < 1500) continue;
+      this.agentsSeen.set(p.terminal, null);
+      if (!panes().some((q) => q.tab === p.tab && q.mod === "chat")) this.openChat({ id: p.tab }, cx, p);
+    }
   }
 
   // One tab per wheel notch. A touchpad or smooth-scrolling mouse sends many
@@ -139,8 +162,9 @@ export default class Tabs extends View {
     };
   }
 
-  openChat(tab, cx) {
-    const { chat, agent } = this.chatIn(tab);
+  openChat(tab, cx, pick) {
+    const { chat, agent: found } = this.chatIn(tab);
+    const agent = pick ?? found;
     if (chat || !agent) return;
     run("pane.split", { direction: "right", pane: agent.pane, mod: "chat", props: { terminal: agent.terminal } });
     // run() gives no pane id: zoom the chat once it's in the tab.
@@ -158,7 +182,13 @@ export default class Tabs extends View {
     const t = theme();
     const space = spaces().find(p => p.active);
     // chat: settled tabs are put away (a chat's hidden agent terminal lives in one) unless shown.
-    const shown = (space?.tabs ?? []).filter((x) => !x.settled || x.active);
+    const open = (space?.tabs ?? []).filter((x) => !x.settled || x.active);
+    // glass: only the sessions in the shown session's folder (the sidebar's Folders list
+    // switches folders); a tab whose folder isn't known yet stays.
+    const ps = panes(), all = terminals();
+    const keyOf = new Map(open.map((x) => [x.id, folderOfTab(x.id, ps, all)?.key ?? null]));
+    const here = keyOf.get(open.find((x) => x.active)?.id);
+    const shown = here ? open.filter((x) => x.active || !keyOf.get(x.id) || keyOf.get(x.id) === here) : open;
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     if (selected !== this.selected || active !== this.selectedIndex) {
@@ -221,7 +251,7 @@ export default class Tabs extends View {
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().track_scroll(this.scroll)
         .on_size_change((_size, cx) => { if (active >= 0) { this.scroll.scroll_to_item(active); cx.notify(); } })
         .children(shown.map(item)))
-      .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
+      .child(button("tab-new", "+", () => openOverlay({ mod: "herdr-glass-new-menu", kind: "popup", width: 250, height: 512 })))
       .when(Boolean(agent && !chat), el => el.child(chatButton("panel-chat", "Move to chat", (_e, cx) => this.openChat(tab, cx))))
       .when(Boolean(back && !chat), el => el.child(chatButton("panel-back-chat", "Back to chat", () => { run("tab.select", { id: back }); run("tab.settle", { id: tab.id }); })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

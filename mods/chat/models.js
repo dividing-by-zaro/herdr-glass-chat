@@ -50,12 +50,18 @@ export function launchArgv(kind, model, effort, task) {
 // Codex switches for the session only. Claude's /model and /effort also save
 // themselves as the default for new sessions, so its settings file is put back.
 export async function switchModel(term, kind, model, effort, on, sleep) {
-  if (kind === "codex") return hc(["send", term, `/model ${model}${effort ? ` --reasoning=${effort}` : ""}`]);
+  if (kind === "codex") return hc(["send", term, "--", `/model ${model}${effort ? ` --reasoning=${effort}` : ""}`]);
   const f = '"$HOME/.claude/settings.json"';
   await exec("sh", ["-c", `cp ${f} ${f}.chat-bak`], { on });
+  // glass: the chat only calls this while Claude is idle (see applyModel).
+  const send = async (text) => {
+    const r = await hc(["send", term, "--", text]);
+    if (r.code !== 0) throw new Error(r.stderr.trim() || "Couldn't change the model");
+    await sleep(1200);
+  };
   try {
-    if (model) { await hc(["send", term, `/model ${model}`]); await sleep(1200); }
-    if (effort) { await hc(["send", term, `/effort ${effort}`]); await sleep(1200); }
+    if (model) await send(`/model ${model}`);
+    if (effort) await send(`/effort ${effort}`);
   } finally {
     await exec("sh", ["-c", `cp ${f}.chat-bak ${f} && rm -f ${f}.chat-bak`], { on });
   }

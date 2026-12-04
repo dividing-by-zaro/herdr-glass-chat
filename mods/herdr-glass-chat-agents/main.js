@@ -3,11 +3,13 @@
 // button on the rail (herdr-glass-chrome has it under the traffic lights).
 // chat: with agents-chat's change from github.com/naruse/herdr-chat (MIT): an agent with a
 // chat opens on its chat, and its row is highlighted while that chat has focus.
+// glass: right-clicking an agent opens the top bar's tab menu (Rename, New tab, Close).
 // Agents in grouped or priority views; parents take their most urgent sub-agent's place.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { folderOfTerminal } from "./folders.js";
 
 // chat: an agent's chat pane, in its tab or in the tab its terminal stepped out of (the
 // chat's Hide terminal, label chat.tab). Focusing the terminal instead would zoom it over
@@ -23,6 +25,30 @@ function chatOf(address, pane) {
 function openAgent(address, pane) {
   const chat = chatOf(address, pane);
   run("pane.focus", chat ? { pane: chat.pane } : pane ? { pane } : { terminal: address });
+}
+
+// glass: an agent row's right-click menu, like the top bar's tab menu: Rename and New tab
+// for the tab it shows in (its chat's tab when it has a chat), and Close, which for an agent
+// with a chat asks "End this agent?" as closing the chat does, so a hidden terminal never
+// keeps running unseen.
+function tabMenu(a) {
+  return (_e, cx) => {
+    cx.stop_propagation();
+    const chat = chatOf(a.address, a.pane);
+    const tab = chat?.tab ?? a.tab;
+    if (tab) openOverlay({ mod: "herdr-glass-chat-agents", kind: "popup", width: 200, height: 113, props: { agentMenu: { tab, space: a.space, address: a.address, pane: a.pane, chat: chat?.pane ?? null } } });
+  };
+}
+
+function agentMenuItems(m) {
+  const close = m.chat
+    ? () => openOverlay({ mod: "herdr-glass-chat-pane", kind: "dialog", width: 420, height: 170, props: { ask: m.pane ?? null, term: m.address, chat: m.chat, from: "chat" } })
+    : () => run("tab.close", { id: m.tab });
+  return [
+    ["Rename", "square-pen", () => run("tab.rename", { id: m.tab })],
+    ["New tab", "plus", () => run("tab.new", { space: m.space })],
+    ["Close", "x", close],
+  ];
 }
 
 function find(node, id) {
@@ -83,7 +109,7 @@ const kidStatus = (k, listed) => {
 };
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
-  { id: "grouped", label: "Grouped by space", icon: "layers" },
+  { id: "grouped", label: "Grouped by folder", icon: "layers" },
 ];
 // glass: grouped by space unless the person picked Priority.
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[1];
@@ -106,7 +132,7 @@ function icon(p, size, color) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu || props()?.agentMenu) return;
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}"); } catch { this.changed = {}; }
@@ -189,6 +215,18 @@ export default class Agents extends View {
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
+  agentMenu(t) {
+    const list = agentMenuItems(props().agentMenu);
+    return v_flex().w_full().p(5).bg(t.popover).text_size(12.8)
+      .children(list.map(([label, icon, action], i) => v_flex()
+        .when(label === "Close", (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+        .child(h_flex().id(`am-${i}`).h(31).px(8).gap(9).rounded(7).items_center().text_color(t.foreground)
+          .hover((el) => el.bg(t.hover))
+          .on_click(() => { closeOverlay(props().overlay); action(); })
+          .child(svg(`mods/workspace-chrome/${icon}.svg`).size(14).flex_none().text_color(t.muted))
+          .child(div().flex_1().child(label)))));
+  }
+
   peek(addr) {
     run("terminal.peek", { terminal: addr });
   }
@@ -245,6 +283,7 @@ export default class Agents extends View {
   render(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    if (props()?.agentMenu) return this.agentMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -266,6 +305,11 @@ export default class Agents extends View {
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+    // glass: grouped by the folder each session works in (folders.js), folders by name.
+    const folderOf = new Map(list.map((a) => [a.address, folderOfTerminal(a.address, all)]));
+    const fkey = (a) => folderOf.get(a.address)?.key ?? "";
+    const fname = (a) => folderOf.get(a.address)?.name ?? a.space_name ?? "";
+    if (!byPriority) list = [...list].sort((x, y) => fname(x).localeCompare(fname(y)) || fkey(x).localeCompare(fkey(y)));
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned);
     list = [...pinned, ...rest];
@@ -310,17 +354,25 @@ export default class Agents extends View {
     // Read the pane snapshot once: every host read copies the whole list into JS.
     const leads = leadPanes(panes());
     const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+    // glass: an agent whose terminal stepped out of its chat (label chat.tab) goes by its
+    // chat's tab, the one the top bar shows and the row's Rename renames.
+    const byAddr = new Map(all.map((x) => [x.address, x]));
+    const shownTab = (a) => {
+      const away = byAddr.get(a.address)?.labels?.["chat.tab"];
+      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      return away ? (machine ? `${machine}/${away}` : away) : a.tab;
+    };
     const labels = new Map(list.map(a => {
-      const tab = tabs.get(a.tab);
+      const tab = tabs.get(shownTab(a)) ?? tabs.get(a.tab);
       const many = tabCounts.get(a.tab) > 1;
       return [a.address, tab ? title(many ? { ...tab, named: false } : tab, many ? a : leads.get(a.tab)) : (a.title || a.program?.name || "")];
     }));
     const label = (a) => labels.get(a.address);
     const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
     const seen = {};
-    for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
+    for (const a of list) { const k = `${fkey(a)}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
     for (const a of list) {
-      if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
+      if (detail.get(a.address) == null && seen[`${fkey(a)}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
     const row = (a, i, subs = []) => {
@@ -341,6 +393,7 @@ export default class Agents extends View {
           .when(a.focused || Boolean(chatOf(a.address, a.pane)?.focused), (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => openAgent(a.address, a.pane))
+          .on_mouse_down("right", tabMenu(a))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -367,7 +420,7 @@ export default class Agents extends View {
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
       const full = byPriority || isPinned;
-      const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
+      const name = full ? fname(a) || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
         .px(8)
@@ -385,6 +438,7 @@ export default class Agents extends View {
           cx.notify();
         })
         .on_click(() => openAgent(a.address, a.pane))
+        .on_mouse_down("right", tabMenu(a))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
@@ -406,9 +460,9 @@ export default class Agents extends View {
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      const id = byPriority ? `sec-${r}` : `fd-${fkey(a)}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+      else groups.push({ id, label: byPriority ? SECTION[r] : fname(a), status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.

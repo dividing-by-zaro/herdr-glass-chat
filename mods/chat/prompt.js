@@ -5,6 +5,24 @@ const MARKER = /^(\s*)([❯›>])\s+/;
 const NUMBER = /^\s*\d+[.)]\s+/;
 const HINT = /(Enter to (confirm|select)|Esc to (cancel|exit)|↑\/↓|to navigate)/i;
 const RULE = /^\s*[─━—\-▔▁═]{8,}\s*$/;
+// A boxed question's side borders ("│ text │"), drawn on each wrapped line.
+const BORDER = /^\s*[│┃]\s?|\s?[│┃]\s*$/g;
+// Claude's multi-question header: "← ☐ Tab bar  ☐ Model use  ✔ Submit →".
+// One question alone has no arrows: "☐ Card check".
+const STEPS = /^\s*(?:←.*[☐☒✔✓□■].*→|[☐☒□■]\s+\S[^│]*)\s*$/;
+const BOX = /^[☐☒✔✓□■]$/;
+
+// The header's steps: [{ label, done }], the Submit step left out.
+function steps(line) {
+  const parts = line.replace(/^\s*←|→\s*$/g, "").split(/([☐☒✔✓□■])/).map((x) => x.trim()).filter(Boolean);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (!BOX.test(parts[i])) continue;
+    const label = parts[i + 1] && !BOX.test(parts[i + 1]) ? parts[i + 1] : "";
+    if (label && !/^submit$/i.test(label)) out.push({ label, done: /[☒✔✓■]/.test(parts[i]) });
+  }
+  return out;
+}
 
 // A menu waiting at the bottom of the screen: its hint line ("Enter to confirm ·
 // Esc to cancel") is among the last lines. "form" when ←/→ change its values,
@@ -42,22 +60,29 @@ export function parsePrompt(screen) {
   while (first < at && !isOption(lines[first])) first++;
   let last = at;
   while (last + 1 < lines.length && (isOption(lines[last + 1]) || continues(lines[last + 1]))) last++;
-  const options = [];
+  // Each choice: its first line is the label, the lines under it the description.
+  const items = [];
   let selected = 0;
   for (let i = first; i <= last; i++) {
     const l = lines[i];
     const text = l.replace(MARKER, "").replace(NUMBER, "").trim();
-    if (!isOption(l)) { options[options.length - 1] += " " + text; continue; }
-    if (i === at) selected = options.length;
-    options.push(current.has(i) ? `${text} ✓` : text);
+    if (!isOption(l)) { const it = items[items.length - 1]; it.desc = it.desc ? `${it.desc} ${text}` : text; continue; }
+    if (i === at) selected = items.length;
+    items.push({ label: text, desc: "", current: current.has(i), other: /^(type something|other)\.?$/i.test(text) });
   }
-  if (options.length < 2) return null;
+  if (items.length < 2) return null;
+  const options = items.map((o) => [o.label, o.desc].filter(Boolean).join(" ") + (o.current ? " ✓" : ""));
 
   // The question: what's above the options, back to the last rule line.
   let top = first;
   while (top > 0 && !RULE.test(lines[top - 1])) top--;
-  const question = reflow(lines.slice(top, first));
-  return { question, options, selected };
+  const above = lines.slice(top, first);
+  const header = above.find((l) => STEPS.test(l));
+  const question = reflow(above.filter((l) => !STEPS.test(l)).map((l) => l.replace(BORDER, "")));
+  const st = header ? steps(header) : [];
+  // The step on screen: the first not yet answered.
+  const step = st.findIndex((x) => !x.done);
+  return { question, options, items, selected, steps: st, step };
 }
 
 // Terminal-wrapped text as paragraphs.

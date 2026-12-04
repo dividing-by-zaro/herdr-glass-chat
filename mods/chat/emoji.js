@@ -50,10 +50,14 @@ export const PICKER = [
   "🚀", "💡", "✅", "❌", "⚠️", "❓", "💯", "⭐", "🐛", "🔧", "🛠️", "📌", "📝", "🔍", "💬", "☕",
 ];
 
-const CODE = /:([a-z0-9_+-]+):/g;
+// glass: a shortcode standing on its own (not inside arr[0:100:2] or a:b:c), and never in
+// `code` or a fenced block.
+const CODE = /(^|[^\w:])(:([a-z0-9_+-]+):)(?![\w:])/g;
 
 // Replaces the known shortcodes in `text`; unknown ones stay as typed.
-export const emojify = (text) => text.replace(CODE, (m, code) => SHORTCODES[code] ?? m);
+export const emojify = (text) => text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+  .map((part, i) => (i % 2 ? part : part.replace(CODE, (m, pre, _whole, code) => (SHORTCODES[code] ? pre + SHORTCODES[code] : m))))
+  .join("");
 
 // The : menu: emoji whose name matches what's typed after the colon, as
 // Slack orders them: a name that is it, then names that start with it, then

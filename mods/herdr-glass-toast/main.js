@@ -6,7 +6,7 @@
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme, panes, spaces } from "herdr";
+import { props, closeOverlay, run, theme, panes, spaces, terminals } from "herdr";
 
 const COLOR = { error: "blocked", warning: "working", success: "done", info: "accent" };
 
@@ -24,6 +24,17 @@ function agentBody(p) {
   const useful = title && title !== terminal && title !== pane.program?.name && !/^[~/]/.test(title);
   const what = useful ? title : tab?.named ? tab.name : null;
   return [space?.name, what].filter(Boolean).join(" · ") || null;
+}
+
+// glass: the chat pane showing this agent terminal: in its tab, or in the tab its terminal
+// stepped out of (label chat.tab), as herdr-glass-chat-agents finds it.
+function chatOf(address) {
+  if (!address) return null;
+  const term = terminals().find((x) => x.address === address);
+  const machine = address.includes("/") ? address.split("/")[0] : null;
+  const away = term?.labels?.["chat.tab"];
+  const tab = away ? (machine ? `${machine}/${away}` : away) : panes().find((p) => p.terminal === address)?.tab;
+  return tab ? panes().find((p) => p.mod === "chat" && p.tab === tab) ?? null : null;
 }
 
 export default class Toast extends View {
@@ -50,7 +61,11 @@ export default class Toast extends View {
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click(() => {
-        if (p.action?.name) run(p.action.name, p.action.args ?? {});
+        // glass: an agent with a chat opens on its chat, as the sidebar does, not on the
+        // terminal behind it (or the tab that terminal stepped out to).
+        const chat = p.action?.name === "agent.focus" && chatOf(p.action.args?.terminal);
+        if (chat) run("pane.focus", { pane: chat.pane });
+        else if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
       .child(div().w(3).h(30).rounded(2).flex_none().bg(color))

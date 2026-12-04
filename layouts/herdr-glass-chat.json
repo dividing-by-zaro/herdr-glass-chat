@@ -26,7 +26,8 @@
     "muted": "#ffffffb3",
     "dim": "#ffffff80",
     "done": "#8cc27d",
-    "popover": "#1a1c22eb"
+    "popover": "#1a1c22eb",
+    "blocked": "#b9a3f0"
   },
   "font": "MesloLGM Nerd Font Mono",
   "font_size": 14,
@@ -206,14 +207,21 @@
                       "id": "files",
                       "type": "block",
                       "content": {
-                        "mod": "files"
+                        "mod": "herdr-glass-files"
                       }
                     },
                     {
                       "id": "changes",
                       "type": "block",
                       "content": {
-                        "mod": "changes"
+                        "mod": "herdr-glass-changes"
+                      }
+                    },
+                    {
+                      "id": "outputs",
+                      "type": "block",
+                      "content": {
+                        "mod": "herdr-glass-outputs"
                       }
                     }
                   ]
@@ -240,5 +248,8 @@
         }
       ]
     }
+  ],
+  "link_handlers": [
+    "herdr-glass-typora"
   ]
 }
