@@ -33,7 +33,7 @@
   "font_weight": 400,
   "terminal_line_height": 1.12,
   "background": {
-    "image": "backgrounds/Forest.jpg",
+    "image": "mods/herdr-glass-bg/presets/forest.jpg",
     "fit": "cover"
   },
   "terminal_padding": [

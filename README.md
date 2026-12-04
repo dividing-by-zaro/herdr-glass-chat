@@ -1,6 +1,8 @@
 # Herdr Glass Chat
 
-A chat window for [Herdr](https://herdr.dev) that replaces the terminal of a Claude Code or Codex agent, styled for the Herdr Glass layout. It's a trimmed, restyled version of [naruse/herdr-chat](https://github.com/naruse/herdr-chat).
+A chat window for [Herdr](https://herdr.dev) that replaces the terminal of a Claude Code or Codex agent, in a glass layout. It's a trimmed, restyled version of [naruse/herdr-chat](https://github.com/naruse/herdr-chat).
+
+Everything it needs is in this repo: the chat, the glass layout and its theme, sidebar, status bar, notifications and Appearance dialog. You need only Herdr itself.
 
 ![The chat's message box, context meter and model picker](preview.png)
 
@@ -41,13 +43,14 @@ git clone https://github.com/dividing-by-zaro/herdr-glass-chat
 cd herdr-glass-chat
 cp -R mods/* ~/.config/herdr-app/mods/
 cp layouts/herdr-glass-chat.json ~/.config/herdr-app/layouts/
+cp themes/herdr-glass.json ~/.config/herdr-app/themes/
 herdr-app do layout.switch '{"name":"herdr-glass-chat"}'
 ```
 
 Then merge `keys.json` into `~/.config/herdr-app/keys.json`. It puts New chat on ⌘N and moves a plain new space to ⌘⇧N.
 
 **Requirements:**
-- Herdr 0.1.20 with its Herdr Glass layout.
+- Herdr 0.1.20.
 - `python3`, and `claude` and/or `codex`, on the machine where the agents run.
 
 To keep your own layout instead, point its blocks at these mods:
@@ -70,7 +73,12 @@ The chat itself needs no block.
 | `mods/herdr-glass-chat-tabs` | The tab bar with **Move to chat** |
 | `mods/herdr-glass-chat-spaces` | The spaces sidebar, whose **+** opens New chat |
 | `mods/herdr-glass-chat-agents` | The agents list, which opens an agent's chat |
-| `layouts/herdr-glass-chat.json` | Herdr Glass with the mods above |
+| `mods/herdr-glass-chrome` | The sidebar's top and bottom: brand, Settings, Appearance |
+| `mods/herdr-glass-status` | The status bar |
+| `mods/herdr-glass-toast` | Notifications |
+| `mods/herdr-glass-bg` | The Appearance dialog: how see-through the glass is, and the background picture |
+| `layouts/herdr-glass-chat.json` | The glass layout with the mods above |
+| `themes/herdr-glass.json` | Its terminal colours |
 | `keys.json` | New chat on ⌘N |
 
 ## What it reaches for
@@ -78,10 +86,13 @@ The chat itself needs no block.
 - It reads the agent's session log under `~/.claude/projects` or `~/.codex/sessions`, and sends what you type to its terminal with `hc send`.
 - For the `/` menu it starts a short-lived `claude -p` (or `codex app-server`) that only lists commands and models. It sends no prompt.
 - It copies attached and pasted files under `~/.config/herdr-app/data/chat/`.
+- The first time the Appearance dialog opens, it copies the gradient pictures into `~/.config/herdr-app/backgrounds/`, so you can add your own there.
 - It uses `osascript` and `pbcopy` on macOS, and `wl-clipboard`, `xclip`, `zenity` or `kdialog` on Linux.
 - It makes no network requests of its own.
 
 ## Credits and licenses
 
 - The chat is based on [naruse/herdr-chat](https://github.com/naruse/herdr-chat) (MIT, see `LICENSE-herdr-chat`). This repo's changes are MIT too (`LICENSE`).
-- The pane header, tab bar, spaces sidebar and agents list are clones of Herdr's own mods, with the chat's changes. Herdr's mods are Apache-2.0 (`LICENSE-Herdr`).
+- The `herdr-glass-*` mods are clones of Herdr's own mods: restyled for glass, and for the pane header, tab bar, spaces sidebar and agents list, with the chat's changes too. Herdr's mods are Apache-2.0 (`LICENSE-Herdr`).
+- The background pictures in `mods/herdr-glass-bg` are plain gradients made for this repo (MIT).
+- Icons are from [Lucide](https://lucide.dev) (ISC, `LICENSE-Lucide.txt` beside them).
