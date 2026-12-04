@@ -1,0 +1,87 @@
+# Herdr Glass Chat
+
+A chat window for [Herdr](https://herdr.dev) that replaces the terminal of a Claude Code or Codex agent, styled for the Herdr Glass layout. It's a trimmed, restyled version of [naruse/herdr-chat](https://github.com/naruse/herdr-chat).
+
+![The chat's message box, context meter and model picker](preview.png)
+
+## What it does
+
+- **Formatted replies**: markdown with headings, lists, tables and code blocks. Text is selectable, and code blocks have Copy and Play buttons.
+- **A real message box**: multi-line, copy and paste, Enter to send and Shift+Enter for a new line. It also has the `/` command menu and `@` file mentions.
+- **Images**: attach with **+**, drag them onto the chat, or paste a screenshot with ⌘V. Images the agent reads or makes show in the conversation.
+- **Model and effort picker**: hover a model or an effort level to see what it does.
+- **Context meter**: a bar showing how full the conversation's context is, with a break at 40%, where it auto-compacts.
+- **Tool calls folded the way the Claude app does it**:
+  - A group reads like "Ran 3 commands, read a file, edited 2 files".
+  - Opened, it lists each call on one line.
+  - Click a call to see its command and output.
+- **Jump between your messages**: ↑ ↓ in the header, or ⌥↑ ⌥↓.
+- **Search** the conversation: the header's search button, or ⌘F.
+- **Questions as buttons**: the agent's permission prompts and questions, and the terminal's own pickers, show as choices you click.
+- **Queued messages**: anything you send while the agent works shows as a queued bubble, with **Send now** and **Edit** for Claude.
+
+**Elsewhere in Herdr:**
+- **Tab bar**: a **Move to chat** button on any tab running Claude Code or Codex.
+- **Agents list**: clicking an agent that has a chat opens the chat.
+- **Spaces sidebar**: **+** opens the New chat form, where you pick the agent, folder, model and effort.
+- **Closing**: closing a chat or its agent's terminal asks before ending the agent.
+
+### Changes from herdr-chat
+
+- Removed the side chat, the live progress card, and the cards for status, usage, memory, MCP, hooks and settings. Those commands go to the agent as typed.
+- Removed the permission mode button, the emoji menu and the Show terminal buttons.
+- One header: the pane's own shows the agent, the conversation's name, its status, ↑ ↓ and search.
+- Added the context meter, the one-line tool-call groups and the message jumping.
+- Bigger text (15 pt) and near-opaque menus.
+
+## Install
+
+```sh
+git clone https://github.com/dividing-by-zaro/herdr-glass-chat
+cd herdr-glass-chat
+cp -R mods/* ~/.config/herdr-app/mods/
+cp layouts/herdr-glass-chat.json ~/.config/herdr-app/layouts/
+herdr-app do layout.switch '{"name":"herdr-glass-chat"}'
+```
+
+Then merge `keys.json` into `~/.config/herdr-app/keys.json`. It puts New chat on ⌘N and moves a plain new space to ⌘⇧N.
+
+**Requirements:**
+- Herdr 0.1.20 with its Herdr Glass layout.
+- `python3`, and `claude` and/or `codex`, on the machine where the agents run.
+
+To keep your own layout instead, point its blocks at these mods:
+
+| Block | Mod |
+|---|---|
+| tab bar | `herdr-glass-chat-tabs` |
+| pane header | `herdr-glass-chat-pane` |
+| spaces sidebar | `herdr-glass-chat-spaces` |
+| agents list | `herdr-glass-chat-agents` |
+
+The chat itself needs no block.
+
+## What's in it
+
+| Folder | What it is |
+|---|---|
+| `mods/chat` | The chat |
+| `mods/herdr-glass-chat-pane` | The pane header: the chat's agent, status, ↑ ↓ and search; closing asks first |
+| `mods/herdr-glass-chat-tabs` | The tab bar with **Move to chat** |
+| `mods/herdr-glass-chat-spaces` | The spaces sidebar, whose **+** opens New chat |
+| `mods/herdr-glass-chat-agents` | The agents list, which opens an agent's chat |
+| `layouts/herdr-glass-chat.json` | Herdr Glass with the mods above |
+| `keys.json` | New chat on ⌘N |
+
+## What it reaches for
+
+- It reads the agent's session log under `~/.claude/projects` or `~/.codex/sessions`, and sends what you type to its terminal with `hc send`.
+- For the `/` menu it starts a short-lived `claude -p` (or `codex app-server`) that only lists commands and models. It sends no prompt.
+- It copies attached and pasted files under `~/.config/herdr-app/data/chat/`.
+- It uses `osascript` and `pbcopy` on macOS, and `wl-clipboard`, `xclip`, `zenity` or `kdialog` on Linux.
+- It makes no network requests of its own.
+
+## Credits and licenses
+
+- The chat is based on [naruse/herdr-chat](https://github.com/naruse/herdr-chat) (MIT, see `LICENSE-herdr-chat`). This repo's changes are MIT too (`LICENSE`).
+- The pane header, tab bar, spaces sidebar and agents list are clones of Herdr's own mods, with the chat's changes. Herdr's mods are Apache-2.0 (`LICENSE-Herdr`).

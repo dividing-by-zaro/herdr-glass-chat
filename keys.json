@@ -1,0 +1,6 @@
+{
+  "global": {
+    "cmd-n": "mod.open:chat",
+    "cmd-shift-n": "space.new"
+  }
+}
